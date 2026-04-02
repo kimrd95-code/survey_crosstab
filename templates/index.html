@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Кросс-таблицы по опросу</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="header">
+    <h1>Кросс-таблицы</h1>
+    <p class="sub">Загрузка Excel в формате двух строк заголовка (как «База_лейблы»), расчёт частот и процентов.</p>
+  </header>
+
+  <main class="layout">
+    <section class="card">
+      <h2>1. Файл</h2>
+      <input type="file" id="file" accept=".xlsx,.xls" />
+      <button type="button" id="btnUpload">Загрузить</button>
+      <p id="uploadStatus" class="status"></p>
+      <p id="sessionInfo" class="meta"></p>
+    </section>
+
+    <section class="card">
+      <h2>2. Переменные</h2>
+      <div class="row">
+        <label>Строки <select id="rowVar" disabled></select></label>
+        <label>Столбцы <select id="colVar" disabled></select></label>
+      </div>
+      <div class="row">
+        <label>База процентов
+          <select id="percentBase">
+            <option value="col" selected>% от ответивших в категории столбца</option>
+            <option value="row">% от ответивших в категории строки</option>
+          </select>
+        </label>
+      </div>
+      <div class="row checks">
+        <label><input type="checkbox" id="rowTb" /> Top-2 / Bottom-2 для шкалы в строках (5 вербальных градаций)</label>
+        <label><input type="checkbox" id="colTb" /> Top-2 / Bottom-2 для шкалы в столбцах</label>
+      </div>
+      <button type="button" id="btnCats" disabled>Подтянуть категории</button>
+    </section>
+
+    <section class="card">
+      <h2>3. Категории (пусто = все)</h2>
+      <div class="split">
+        <div>
+          <h3>Строка</h3>
+          <div id="rowCats" class="catbox"></div>
+        </div>
+        <div>
+          <h3>Столбец</h3>
+          <div id="colCats" class="catbox"></div>
+        </div>
+      </div>
+      <button type="button" id="btnRun" disabled>Посчитать</button>
+    </section>
+
+    <section class="card">
+      <h2>4. Результат</h2>
+      <p id="pairInfo" class="meta"></p>
+      <div class="table-wrap" id="outTable"></div>
+    </section>
+  </main>
+
+  <script>
+    let sessionId = null;
+
+    function esc(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+    }
+
+    async function upload() {
+      const f = document.getElementById('file').files[0];
+      const st = document.getElementById('uploadStatus');
+      st.textContent = '';
+      if (!f) { st.textContent = 'Выберите файл.'; return; }
+      const fd = new FormData();
+      fd.append('file', f);
+      const r = await fetch('/api/upload', { method: 'POST', body: fd });
+      if (!r.ok) {
+        st.textContent = await r.text();
+        return;
+      }
+      const data = await r.json();
+      sessionId = data.session_id;
+      document.getElementById('sessionInfo').textContent =
+        `Сессия: ${sessionId} · лист: ${data.sheet_used} · строк: ${data.n_rows} · файл: ${esc(data.filename || '')}`;
+      fillSelect(document.getElementById('rowVar'), data.columns);
+      fillSelect(document.getElementById('colVar'), data.columns);
+      document.getElementById('rowVar').disabled = false;
+      document.getElementById('colVar').disabled = false;
+      document.getElementById('btnCats').disabled = false;
+      document.getElementById('btnRun').disabled = false;
+      document.getElementById('rowCats').innerHTML = '';
+      document.getElementById('colCats').innerHTML = '';
+      document.getElementById('outTable').innerHTML = '';
+      st.textContent = 'Готово.';
+    }
+
+    function fillSelect(sel, cols) {
+      sel.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      for (const c of cols) {
+        if (c.is_metadata) continue;
+        const o = document.createElement('option');
+        o.value = c.code;
+        const short = (c.label || c.code).slice(0, 80);
+        o.textContent = `${c.code} — ${short}`;
+        frag.appendChild(o);
+      }
+      sel.appendChild(frag);
+    }
+
+    async function loadCategories(varName, container) {
+      if (!sessionId || !varName) return;
+      const r = await fetch(`/api/categories/${encodeURIComponent(sessionId)}/${encodeURIComponent(varName)}`);
+      if (!r.ok) {
+        container.textContent = await r.text();
+        return;
+      }
+      const data = await r.json();
+      container.innerHTML = '';
+      for (const v of data.values) {
+        const id = 'c_' + Math.random().toString(36).slice(2);
+        const lab = document.createElement('label');
+        lab.className = 'catline';
+        lab.innerHTML = `<input type="checkbox" value="${esc(v)}" checked id="${id}"/> <span>${esc(v)}</span>`;
+        container.appendChild(lab);
+      }
+    }
+
+    function selectedValues(container) {
+      const boxes = container.querySelectorAll('input[type=checkbox]:checked');
+      const vals = Array.from(boxes).map(x => x.value);
+      return vals.length ? vals : null;
+    }
+
+    async function pullCats() {
+      const rv = document.getElementById('rowVar').value;
+      const cv = document.getElementById('colVar').value;
+      await loadCategories(rv, document.getElementById('rowCats'));
+      await loadCategories(cv, document.getElementById('colCats'));
+    }
+
+    async function run() {
+      const body = {
+        session_id: sessionId,
+        row_var: document.getElementById('rowVar').value,
+        col_var: document.getElementById('colVar').value,
+        row_categories: selectedValues(document.getElementById('rowCats')),
+        col_categories: selectedValues(document.getElementById('colCats')),
+        percent_base: document.getElementById('percentBase').value,
+        add_row_top2_bottom2: document.getElementById('rowTb').checked,
+        add_col_top2_bottom2: document.getElementById('colTb').checked,
+      };
+      const r = await fetch('/api/crosstab', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const out = document.getElementById('outTable');
+      out.innerHTML = '';
+      if (!r.ok) {
+        out.textContent = await r.text();
+        return;
+      }
+      const d = await r.json();
+      document.getElementById('pairInfo').textContent =
+        `Пересечение (оба ответа): ${d.pair_n}; ответивших на строку: ${d.row_answered_n}; на столбец: ${d.col_answered_n}. База %: ${d.percent_base}.`;
+
+      const cols = d.col_labels;
+      const rows = d.row_labels;
+      const pct = d.percent_matrix;
+      const base = d.base_row;
+
+      let html = '<table class="grid"><thead><tr><th></th>';
+      for (const c of cols) html += `<th>${esc(c)}</th>`;
+      html += '</tr><tr><th>База (N)</th>';
+      for (let j = 0; j < base.length; j++) html += `<th>${esc(base[j])}</th>`;
+      html += '</tr></thead><tbody>';
+      for (let i = 0; i < rows.length; i++) {
+        html += `<tr><th>${esc(rows[i])}</th>`;
+        for (let j = 0; j < cols.length; j++) {
+          const p = pct[i][j];
+          const pstr = p == null ? '—' : `${p}%`;
+          html += `<td>${pstr}</td>`;
+        }
+        html += '</tr>';
+      }
+      html += '</tbody></table>';
+      out.innerHTML = html;
+    }
+
+    document.getElementById('btnUpload').addEventListener('click', upload);
+    document.getElementById('btnCats').addEventListener('click', pullCats);
+    document.getElementById('btnRun').addEventListener('click', run);
+  </script>
+</body>
+</html>
